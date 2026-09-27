@@ -59,28 +59,29 @@ RhoFold MCP provides comprehensive RNA 3D structure prediction capabilities thro
 - ~10GB disk space for environments
 - CUDA support optional (5-10x speedup)
 
-### Create Environment
-Please strictly following the information in `reports/step3_environment.md` to obtain the procedure to setup the environment. An example workflow is shown below.
+### Quick Setup
+
+The easiest way to set up the environment is using the provided setup script:
 
 ```bash
-# Navigate to the MCP directory
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp
+cd rhofold_mcp
+bash quick_setup.sh
+```
 
-# Create conda environment (use mamba if available)
+This will automatically create both the MCP environment and the legacy RhoFold environment.
+
+### Manual Installation (Alternative)
+
+If you prefer manual installation:
+
+```bash
+# Create MCP environment
 mamba create -p ./env python=3.10 -y
-# or: conda create -p ./env python=3.10 -y
-
-# Activate environment
 mamba activate ./env
-# or: conda activate ./env
-
-# Install MCP dependencies
 pip install fastmcp loguru pandas numpy tqdm
 
 # Create RhoFold environment
 mamba env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37
-
-# Install RhoFold package
 mamba run -p ./env_py37 pip install -e repo/RhoFold/
 ```
 
