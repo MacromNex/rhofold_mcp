@@ -24,16 +24,25 @@ import json
 from pathlib import Path
 from typing import Union, Optional, Dict, Any
 
+from lib.checkpoint import MODEL_SHA256, MODEL_SIZE, load_checkpoint
+from lib.config import load_config_file, resolve_config
+from lib.paths import PROJECT_ROOT
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
     "device": "cpu",
-    "checkpoint_path": "./pretrained/rhofold_pretrained_params.pt",
+    "checkpoint_path": str(PROJECT_ROOT / "pretrained" / "rhofold_pretrained_params.pt"),
+    "checkpoint_sha256": MODEL_SHA256,
+    "checkpoint_size": MODEL_SIZE,
+    "download_if_missing": True,
     "relax_steps": 1000,
     "validate_sequence": True,
     "log_level": "INFO"
 }
+
+ALLOWED_CONFIG = set(DEFAULT_CONFIG)
 
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
@@ -44,6 +53,8 @@ def setup_logging(output_dir: Path, log_level: str = "INFO") -> logging.Logger:
 
     logger = logging.getLogger('RhoFold_SingleSeq')
     logger.setLevel(getattr(logging, log_level.upper()))
+    logger.handlers.clear()
+    logger.propagate = False
 
     formatter = logging.Formatter('%(asctime)s - %(levelname)s: %(message)s')
 
@@ -86,6 +97,10 @@ def load_rhofold_modules():
         # Add repo path to Python path for imports
         script_dir = Path(__file__).parent
         repo_path = script_dir.parent / "repo" / "RhoFold"
+        if not (repo_path / "rhofold" / "rhofold.py").is_file():
+            raise ImportError(
+                f"RhoFold source not found at {repo_path}; run quick_setup.sh"
+            )
         sys.path.insert(0, str(repo_path))
 
         from rhofold.rhofold import RhoFold
@@ -108,7 +123,7 @@ def load_rhofold_modules():
             'AmberRelaxation': AmberRelaxation,
             'save_ss2ct': save_ss2ct,
             'torch': torch,
-            'np': numpy,
+            'np': np,
             'snapshot_download': snapshot_download
         }
 
@@ -149,7 +164,7 @@ def run_single_sequence_prediction(
     """
     # Setup
     input_file = Path(input_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = resolve_config(DEFAULT_CONFIG, config, kwargs, ALLOWED_CONFIG)
 
     if not input_file.exists():
         raise FileNotFoundError(f"Input file not found: {input_file}")
@@ -160,6 +175,7 @@ def run_single_sequence_prediction(
     else:
         output_dir = Path("output") / "single_sequence_prediction"
 
+    output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Setup logging
@@ -202,13 +218,20 @@ def run_single_sequence_prediction(
 
         # Download checkpoint if needed
         checkpoint_path = Path(config['checkpoint_path'])
-        if not checkpoint_path.exists():
-            logger.info(f"Downloading checkpoint to {checkpoint_path.parent}")
-            snapshot_download(repo_id='cuhkaih/rhofold', local_dir=str(checkpoint_path.parent))
-
-        # Load model weights
         logger.info(f"Loading checkpoint: {checkpoint_path}")
-        model.load_state_dict(torch.load(checkpoint_path, map_location=torch.device('cpu'))['model'])
+        effective_download = bool(
+            config.get("download_if_missing")
+            if "download_if_missing" in config
+            else True
+        )
+        state_dict = load_checkpoint(
+            checkpoint_path,
+            torch=torch,
+            expected_sha256=config.get('checkpoint_sha256'),
+            expected_size=config.get('checkpoint_size'),
+            download_if_missing=effective_download,
+        )
+        model.load_state_dict(state_dict)
         model.eval()
 
         # Setup device
@@ -221,14 +244,16 @@ def run_single_sequence_prediction(
             # For single sequence prediction, we use the FASTA file as both sequence and MSA
             data_dict = get_features(str(input_file), str(input_file))  # Same file for both
 
-            # Forward pass
-            outputs = model(
-                tokens=data_dict['tokens'].to(device),
-                rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
-                seq=data_dict['seq'],
-            )
-
-            output = outputs[-1]
+            # RhoFold performs iterative recycling; retaining autograd graphs
+            # exceeds the documented GPU envelope even on short fixtures.
+            with torch.inference_mode():
+                outputs = model(
+                    tokens=data_dict['tokens'].to(device),
+                    rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
+                    seq=data_dict['seq'],
+                )
+                output = outputs[-1]
+            del outputs
 
         # Save results
         logger.info("Saving prediction results...")
@@ -321,10 +346,7 @@ def main():
     args = parser.parse_args()
 
     # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(Path(args.config)) if args.config else None
 
     # Override config with CLI arguments
     overrides = {}

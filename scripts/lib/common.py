@@ -61,7 +61,11 @@ def load_rhofold_modules() -> Dict[str, Any]:
     try:
         # Add repo path to Python path for imports
         script_dir = Path(__file__).parent.parent
-        repo_path = script_dir / "repo" / "RhoFold"
+        repo_path = script_dir.parent / "repo" / "RhoFold"
+        if not (repo_path / "rhofold" / "rhofold.py").is_file():
+            raise ImportError(
+                f"RhoFold source not found at {repo_path}; run quick_setup.sh"
+            )
         sys.path.insert(0, str(repo_path))
 
         from rhofold.rhofold import RhoFold

@@ -4,7 +4,7 @@
 - **Test Date**: 2025-12-24
 - **Server Name**: RhoFold
 - **Server Path**: `src/server.py`
-- **Environment**: `/home/xux/miniforge3/envs/nucleic-mcp`
+- **Environment**: `Historical environment path removed`
 - **Examples Available**: 16 RNA structures
 - **Tools Available**: 14 tools
 
@@ -100,7 +100,7 @@
 ```
 
 ### ✅ Job Manager Test
-- Jobs directory created: `/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/jobs`
+- Jobs directory created: `Historical jobs path removed`
 - list_jobs() returns proper format
 - Ready for job submission
 
@@ -197,11 +197,13 @@ When starting a new Claude Code session, users should be able to:
 | Limited/Expected | 1 |
 | Failed | 0 |
 | Pass Rate | 100% (functional) |
-| Ready for Production | ✅ Yes |
+| Ready for Production | Historical claim only |
 
-### Overall Assessment: ✅ SUCCESS
+### Overall Assessment: Historical smoke snapshot
 
-The RhoFold MCP server has been successfully integrated with Claude Code. All core functionality works correctly, the server is properly registered and connected, and it will be fully accessible in fresh Claude Code sessions.
+This historical snapshot records six smoke checks; it is not a production
+release declaration. The machine-readable raw report remains the source of
+truth for pass/fail counts.
 
 ### Key Achievements
 1. ✅ Server successfully registered with Claude Code
@@ -218,4 +220,4 @@ The RhoFold MCP server has been successfully integrated with Claude Code. All co
 3. Begin using RhoFold for RNA structure prediction and analysis
 4. Submit feedback for any issues encountered
 
-The integration is **production-ready** and ready for end-user testing.
+This is a historical snapshot. Current readiness must come from retained raw integration evidence and the audit ledger.

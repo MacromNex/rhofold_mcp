@@ -27,16 +27,25 @@ import shutil
 from pathlib import Path
 from typing import Union, Optional, Dict, Any, List
 
+from lib.checkpoint import MODEL_SHA256, MODEL_SIZE, load_checkpoint
+from lib.config import load_config_file, resolve_config
+from lib.paths import PROJECT_ROOT, is_within, validate_component
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
     "device": "cpu",
-    "checkpoint_path": "./pretrained/rhofold_pretrained_params.pt",
+    "checkpoint_path": str(PROJECT_ROOT / "pretrained" / "rhofold_pretrained_params.pt"),
+    "checkpoint_sha256": MODEL_SHA256,
+    "checkpoint_size": MODEL_SIZE,
+    "download_if_missing": True,
     "relax_steps": 1000,
     "max_sequences": None,
     "log_level": "INFO"
 }
+
+ALLOWED_CONFIG = set(DEFAULT_CONFIG)
 
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
@@ -47,6 +56,8 @@ def setup_logging(output_dir: Path, log_level: str = "INFO") -> logging.Logger:
 
     logger = logging.getLogger('RhoFold_Batch')
     logger.setLevel(getattr(logging, log_level.upper()))
+    logger.handlers.clear()
+    logger.propagate = False
 
     formatter = logging.Formatter('%(asctime)s - %(levelname)s: %(message)s')
 
@@ -124,11 +135,21 @@ def parse_multi_fasta(fasta_file: Path) -> List[Dict[str, str]]:
     return sequences
 
 def create_temp_fasta(sequence_data: Dict[str, str], temp_dir: Path) -> str:
-    """Create temporary FASTA file for a single sequence. Inlined from original."""
+    """Create a temporary FASTA inside temp_dir using a safe single component."""
+    requested_temp_dir = Path(temp_dir)
+    if requested_temp_dir.is_symlink():
+        raise ValueError(f"temporary FASTA directory must not be a symlink: {temp_dir}")
+    temp_dir = temp_dir.resolve()
     temp_dir.mkdir(parents=True, exist_ok=True)
-    fasta_path = temp_dir / f"{sequence_data['name']}.fasta"
+    name = validate_component(sequence_data['name'], label='multi-FASTA header')
+    fasta_candidate = temp_dir / f"{name}.fasta"
+    if fasta_candidate.is_symlink() or fasta_candidate.exists():
+        raise ValueError(f"refusing to overwrite existing FASTA fixture: {fasta_candidate}")
+    fasta_path = fasta_candidate.resolve()
+    if not is_within(fasta_path, temp_dir):
+        raise ValueError(f"unsafe sequence name for multi-FASTA header: {name!r}")
 
-    with open(fasta_path, 'w') as f:
+    with open(fasta_path, 'w', encoding='utf-8') as f:
         f.write(f"{sequence_data['header']}\n")
         f.write(f"{sequence_data['sequence']}\n")
 
@@ -140,6 +161,10 @@ def load_rhofold_modules():
         # Add repo path to Python path for imports
         script_dir = Path(__file__).parent
         repo_path = script_dir.parent / "repo" / "RhoFold"
+        if not (repo_path / "rhofold" / "rhofold.py").is_file():
+            raise ImportError(
+                f"RhoFold source not found at {repo_path}; run quick_setup.sh"
+            )
         sys.path.insert(0, str(repo_path))
 
         from rhofold.rhofold import RhoFold
@@ -184,7 +209,10 @@ def run_single_prediction(
     modules: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Run prediction for a single sequence. Extracted from original batch function."""
+    name = validate_component(name, label='sequence name')
     seq_output_dir = output_dir / name
+    if seq_output_dir.is_symlink():
+        raise ValueError(f"sequence output directory must not be a symlink: {seq_output_dir}")
     seq_output_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info(f"Processing {name}...")
@@ -204,13 +232,14 @@ def run_single_prediction(
 
         # Forward pass
         with timing(f'Prediction for {name}', logger=logger):
-            outputs = model(
-                tokens=data_dict['tokens'].to(device),
-                rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
-                seq=data_dict['seq'],
-            )
-
-            output = outputs[-1]
+            with torch.inference_mode():
+                outputs = model(
+                    tokens=data_dict['tokens'].to(device),
+                    rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
+                    seq=data_dict['seq'],
+                )
+                output = outputs[-1]
+            del outputs
 
         # Save results
         results = {}
@@ -312,7 +341,7 @@ def run_batch_prediction(
         >>> print(result['output_dir'])
     """
     # Setup
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = resolve_config(DEFAULT_CONFIG, config, kwargs, ALLOWED_CONFIG)
 
     if not input_dir and not multi_fasta:
         raise ValueError("Must specify either input_dir or multi_fasta")
@@ -323,6 +352,7 @@ def run_batch_prediction(
     else:
         output_dir = Path("output") / "batch_prediction"
 
+    output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Setup logging
@@ -392,13 +422,20 @@ def run_batch_prediction(
 
         # Download checkpoint if needed
         checkpoint_path = Path(config['checkpoint_path'])
-        if not checkpoint_path.exists():
-            logger.info(f"Downloading checkpoint to {checkpoint_path.parent}")
-            snapshot_download(repo_id='cuhkaih/rhofold', local_dir=str(checkpoint_path.parent))
-
-        # Load model weights
         logger.info(f"Loading checkpoint: {checkpoint_path}")
-        model.load_state_dict(torch.load(checkpoint_path, map_location=torch.device('cpu'))['model'])
+        effective_download = bool(
+            config.get("download_if_missing")
+            if "download_if_missing" in config
+            else True
+        )
+        state_dict = load_checkpoint(
+            checkpoint_path,
+            torch=torch,
+            expected_sha256=config.get('checkpoint_sha256'),
+            expected_size=config.get('checkpoint_size'),
+            download_if_missing=effective_download,
+        )
+        model.load_state_dict(state_dict)
         model.eval()
 
         # Setup device
@@ -453,28 +490,38 @@ def run_batch_prediction(
                     f.write(f"{status_symbol} {result['name']}: {result['error']}\n")
 
         logger.info("=" * 80)
-        logger.info("Batch prediction completed!")
+        batch_status = "success" if failed == 0 else "partial_failure"
+        if successful == 0:
+            batch_status = "failed"
+        logger.info("Batch prediction finished with status: %s", batch_status)
         logger.info(f"Results saved in: {output_dir}")
         logger.info(f"Successful: {successful}/{len(sequences)} ({successful/len(sequences)*100:.1f}%)")
         logger.info("=" * 80)
 
-        # Clean up temp files if created
+        # Clean up temp files if created, only after the outputs are persisted.
         temp_dir = output_dir / 'temp_fasta'
-        if temp_dir.exists():
+        if temp_dir.exists() and is_within(temp_dir, output_dir):
             shutil.rmtree(temp_dir)
             logger.info("Cleaned up temporary files")
 
-        return {
+        result = {
             "results": results,
             "output_dir": str(output_dir),
+            "status": batch_status,
             "metadata": {
                 "total_sequences": len(sequences),
                 "successful": successful,
                 "failed": failed,
-                "success_rate": successful/len(sequences)*100,
+                "success_rate": successful/len(sequences)*100 if sequences else 0,
+                "batch_status": batch_status,
                 "config": config
             }
         }
+        if successful == 0:
+            raise RuntimeError(
+                f"Batch completed with zero successful predictions ({failed} failed)"
+            )
+        return result
 
     except Exception as e:
         logger.error(f"Batch prediction failed: {e}")
@@ -512,10 +559,7 @@ def main():
     args = parser.parse_args()
 
     # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(Path(args.config)) if args.config else None
 
     # Override config with CLI arguments
     overrides = {}
@@ -548,7 +592,10 @@ def main():
             **overrides
         )
 
-        print(f"✅ Success: Processed {result['metadata']['total_sequences']} sequences")
+        if result['status'] == 'partial_failure':
+            print(f"⚠️ Partial failure: Processed {result['metadata']['total_sequences']} sequences")
+        else:
+            print(f"✅ Success: Processed {result['metadata']['total_sequences']} sequences")
         print(f"Success rate: {result['metadata']['success_rate']:.1f}%")
         print(f"Results saved in {result['output_dir']}")
         return result

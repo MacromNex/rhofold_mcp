@@ -24,7 +24,7 @@ Since the MCP server was registered after this Claude Code session started, the 
 ```json
 {
   "status": "success",
-  "sequence_length": 86,
+  "sequence_length": 88,
   "sequence_preview": "GGCUCUGGAGAGAACCGUUUAAUCGGUCGCCGAAGGAGCAAGCUCUGCGGAA...",
   "valid": true
 }

@@ -24,15 +24,25 @@ import json
 from pathlib import Path
 from typing import Union, Optional, Dict, Any
 
+from lib.checkpoint import MODEL_SHA256, MODEL_SIZE, load_checkpoint
+from lib.config import load_config_file, resolve_config
+from lib.paths import PROJECT_ROOT
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
     "device": "cpu",
-    "checkpoint_path": "./pretrained/rhofold_pretrained_params.pt",
+    "checkpoint_path": str(PROJECT_ROOT / "pretrained" / "rhofold_pretrained_params.pt"),
+    "checkpoint_sha256": MODEL_SHA256,
+    "checkpoint_size": MODEL_SIZE,
+    "download_if_missing": True,
     "relax_steps": 1000,
+    "msa_depth": 128,
     "log_level": "INFO"
 }
+
+ALLOWED_CONFIG = set(DEFAULT_CONFIG)
 
 # ==============================================================================
 # Inlined Utility Functions (simplified from repo)
@@ -43,6 +53,8 @@ def setup_logging(output_dir: Path, log_level: str = "INFO") -> logging.Logger:
 
     logger = logging.getLogger('RhoFold_MSA')
     logger.setLevel(getattr(logging, log_level.upper()))
+    logger.handlers.clear()
+    logger.propagate = False
 
     formatter = logging.Formatter('%(asctime)s - %(levelname)s: %(message)s')
 
@@ -81,14 +93,63 @@ def validate_files(fasta_file: Path, msa_file: Path) -> None:
         if not first_line.startswith('>'):
             raise ValueError(f"Invalid A3M format in {msa_file}")
 
-def count_msa_sequences(msa_file: Path) -> int:
-    """Count number of sequences in MSA file. Inlined from original."""
-    count = 0
-    with open(msa_file, 'r') as f:
-        for line in f:
+def _normalise_alignment(sequence: str) -> str:
+    """Apply Rhofold's A3M insertion removal and T-to-U normalization."""
+    sequence = sequence.upper().replace('T', 'U')
+    return ''.join(char for char in sequence if char.isupper() or char == '-')
+
+
+def _read_fasta_records(path: Path):
+    records = []
+    header = None
+    parts = []
+    with open(path, 'r', encoding='utf-8') as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line:
+                continue
             if line.startswith('>'):
-                count += 1
-    return count
+                if header is not None:
+                    records.append((header, ''.join(parts)))
+                header = line[1:].strip()
+                parts = []
+            elif header is not None:
+                parts.append(line)
+    if header is not None:
+        records.append((header, ''.join(parts)))
+    return records
+
+
+def validate_msa_alignment(
+    fasta_file: Path, msa_file: Path, model_depth: int = 128
+) -> Dict[str, Any]:
+    """Validate query identity and report both file and effective MSA depth."""
+    fasta_file = Path(fasta_file)
+    msa_file = Path(msa_file)
+    if model_depth < 1:
+        raise ValueError("model MSA depth must be positive")
+    fasta_records = _read_fasta_records(fasta_file)
+    msa_records = _read_fasta_records(msa_file)
+    if not fasta_records:
+        raise ValueError(f"FASTA contains no sequences: {fasta_file}")
+    if not msa_records:
+        raise ValueError(f"MSA contains no sequences: {msa_file}")
+    query = _normalise_alignment(fasta_records[0][1])
+    first = _normalise_alignment(msa_records[0][1])
+    if query != first:
+        raise ValueError(
+            "MSA query does not match FASTA sequence after A3M normalization"
+        )
+    widths = {len(_normalise_alignment(sequence)) for _, sequence in msa_records}
+    if widths != {len(first)}:
+        raise ValueError(
+            f"MSA records have inconsistent aligned length: {sorted(widths)}"
+        )
+    return {
+        "file_sequences": len(msa_records),
+        "effective_sequences": min(len(msa_records), model_depth),
+        "aligned_length": len(first),
+    }
 
 def load_rhofold_modules():
     """Lazy load RhoFold modules to minimize startup time."""
@@ -96,6 +157,10 @@ def load_rhofold_modules():
         # Add repo path to Python path for imports
         script_dir = Path(__file__).parent
         repo_path = script_dir.parent / "repo" / "RhoFold"
+        if not (repo_path / "rhofold" / "rhofold.py").is_file():
+            raise ImportError(
+                f"RhoFold source not found at {repo_path}; run quick_setup.sh"
+            )
         sys.path.insert(0, str(repo_path))
 
         from rhofold.rhofold import RhoFold
@@ -162,7 +227,7 @@ def run_msa_prediction(
     # Setup
     fasta_file = Path(fasta_file)
     msa_file = Path(msa_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = resolve_config(DEFAULT_CONFIG, config, kwargs, ALLOWED_CONFIG)
 
     # Setup output directory
     if output_file:
@@ -170,6 +235,7 @@ def run_msa_prediction(
     else:
         output_dir = Path("output") / "msa_prediction"
 
+    output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Setup logging
@@ -187,9 +253,13 @@ def run_msa_prediction(
 
     # Validate input files
     validate_files(fasta_file, msa_file)
-    msa_count = count_msa_sequences(msa_file)
-    logger.info(f"Input files validated successfully")
-    logger.info(f"MSA contains {msa_count} sequences")
+    msa_metadata = validate_msa_alignment(fasta_file, msa_file, config['msa_depth'])
+    logger.info("Input files validated successfully")
+    logger.info(
+        "MSA file contains %d sequences; effective model depth is %d",
+        msa_metadata['file_sequences'],
+        msa_metadata['effective_sequences'],
+    )
 
     # Load RhoFold modules
     modules = load_rhofold_modules()
@@ -213,13 +283,20 @@ def run_msa_prediction(
 
         # Download checkpoint if needed
         checkpoint_path = Path(config['checkpoint_path'])
-        if not checkpoint_path.exists():
-            logger.info(f"Downloading checkpoint to {checkpoint_path.parent}")
-            snapshot_download(repo_id='cuhkaih/rhofold', local_dir=str(checkpoint_path.parent))
-
-        # Load model weights
         logger.info(f"Loading checkpoint: {checkpoint_path}")
-        model.load_state_dict(torch.load(checkpoint_path, map_location=torch.device('cpu'))['model'])
+        effective_download = bool(
+            config.get("download_if_missing")
+            if "download_if_missing" in config
+            else True
+        )
+        state_dict = load_checkpoint(
+            checkpoint_path,
+            torch=torch,
+            expected_sha256=config.get('checkpoint_sha256'),
+            expected_size=config.get('checkpoint_size'),
+            download_if_missing=effective_download,
+        )
+        model.load_state_dict(state_dict)
         model.eval()
 
         # Setup device
@@ -231,17 +308,20 @@ def run_msa_prediction(
         logger.info("Processing input sequence and MSA...")
         with timing('RNA 3D Structure Prediction with MSA', logger=logger):
             # Get features from FASTA and MSA files
-            data_dict = get_features(str(fasta_file), str(msa_file))
+            data_dict = get_features(
+                str(fasta_file), str(msa_file), msa_depth=config['msa_depth']
+            )
 
             # Forward pass
             logger.info("Running model inference...")
-            outputs = model(
-                tokens=data_dict['tokens'].to(device),
-                rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
-                seq=data_dict['seq'],
-            )
-
-            output = outputs[-1]
+            with torch.inference_mode():
+                outputs = model(
+                    tokens=data_dict['tokens'].to(device),
+                    rna_fm_tokens=data_dict['rna_fm_tokens'].to(device),
+                    seq=data_dict['seq'],
+                )
+                output = outputs[-1]
+            del outputs
 
         # Save results
         logger.info("Saving prediction results...")
@@ -301,7 +381,8 @@ def run_msa_prediction(
         logger.info("RNA 3D structure prediction completed successfully!")
         logger.info(f"Results saved in: {output_dir}")
         logger.info(f"Average confidence score: {avg_plddt:.2f}")
-        logger.info(f"MSA sequences used: {msa_count}")
+        logger.info(f"MSA file sequences: {msa_metadata['file_sequences']}")
+        logger.info(f"MSA effective depth: {msa_metadata['effective_sequences']}")
         logger.info("=" * 70)
 
         return {
@@ -311,7 +392,9 @@ def run_msa_prediction(
                 "fasta_file": str(fasta_file),
                 "msa_file": str(msa_file),
                 "config": config,
-                "msa_sequences": msa_count,
+                "msa_sequences": msa_metadata['file_sequences'],
+                "msa_file_sequences": msa_metadata['file_sequences'],
+                "msa_effective_sequences": msa_metadata['effective_sequences'],
                 "avg_confidence": avg_plddt
             }
         }
@@ -342,10 +425,7 @@ def main():
     args = parser.parse_args()
 
     # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(Path(args.config)) if args.config else None
 
     # Override config with CLI arguments
     overrides = {}
@@ -368,7 +448,7 @@ def main():
 
         print(f"✅ Success: Results saved in {result['output_dir']}")
         print(f"Average confidence: {result['metadata']['avg_confidence']:.2f}")
-        print(f"MSA sequences used: {result['metadata']['msa_sequences']}")
+        print(f"MSA sequences used: {result['metadata']['msa_effective_sequences']}")
         return result
 
     except Exception as e:

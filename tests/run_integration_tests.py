@@ -8,6 +8,7 @@ and validating their responses.
 
 import sys
 import json
+import argparse
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -60,81 +61,59 @@ class MCPTestRunner:
             return False
 
     def test_tool_availability(self) -> bool:
-        """Test that expected tools are available."""
+        """Test that expected tools are available through the MCP registry."""
         print("Testing tool availability...")
         try:
-            from server import mcp
+            import asyncio
+            import server
 
-            # Expected tools from the server
-            expected_tools = [
+            expected_tools = {
                 "get_job_status", "get_job_result", "get_job_log", "cancel_job", "list_jobs",
                 "predict_rna_structure", "predict_rna_structure_with_msa", "analyze_rna_structures",
                 "submit_batch_rna_prediction", "submit_large_sequence_prediction",
                 "submit_msa_prediction", "submit_comprehensive_analysis",
                 "validate_rna_sequence", "get_example_data_info"
-            ]
-
-            # Get actual tools (this is simplified since we can't easily call get_tools())
-            # We'll just test if the functions exist
-            available_tools = []
-            for tool_name in expected_tools:
-                if hasattr(mcp, f"_tools") and tool_name in str(mcp._tools):
-                    available_tools.append(tool_name)
-                # Alternative: check if decorated function exists in server module
-                import server
-                if hasattr(server, tool_name):
-                    available_tools.append(tool_name)
-
-            missing_tools = set(expected_tools) - set(available_tools)
-
-            if missing_tools:
-                self.log_test("tool_availability", "failed",
-                             expected=len(expected_tools),
-                             found=len(available_tools),
-                             missing=list(missing_tools))
+            }
+            tools = asyncio.run(server.mcp.list_tools())
+            available = {tool.name for tool in tools}
+            missing = expected_tools - available
+            unexpected = available - expected_tools
+            if missing or unexpected:
+                self.log_test(
+                    "tool_availability", "failed", expected=len(expected_tools),
+                    found=len(available), missing=sorted(missing),
+                    unexpected=sorted(unexpected),
+                )
                 return False
-            else:
-                self.log_test("tool_availability", "passed",
-                             expected=len(expected_tools),
-                             found=len(available_tools))
-                return True
-
+            self.log_test("tool_availability", "passed", expected=len(expected_tools), found=len(available))
+            return True
         except Exception as e:
             self.log_test("tool_availability", "error", error=str(e))
             return False
 
     def test_sync_tool(self, tool_name: str, params: dict) -> bool:
-        """Test a synchronous tool."""
+        """Invoke a tool through the MCP registry and evaluate its payload."""
         print(f"Testing sync tool: {tool_name}")
         try:
-            from server import mcp
+            import asyncio
             import server
 
-            # Get the function
-            if hasattr(server, tool_name):
-                func = getattr(server, tool_name)
-                result = func(**params)
-
-                # Check if result has expected structure
-                if isinstance(result, dict) and "status" in result:
-                    if result["status"] == "success":
-                        self.log_test(f"sync_tool_{tool_name}", "passed",
-                                     result_status=result["status"])
-                        return True
-                    else:
-                        self.log_test(f"sync_tool_{tool_name}", "failed",
-                                     result_status=result["status"],
-                                     error=result.get("error", "Unknown error"))
-                        return False
-                else:
-                    self.log_test(f"sync_tool_{tool_name}", "failed",
-                                 error="Invalid result format")
-                    return False
-            else:
-                self.log_test(f"sync_tool_{tool_name}", "failed",
-                             error=f"Tool function {tool_name} not found")
+            call = asyncio.run(server.mcp.call_tool(tool_name, params))
+            result = call.structured_content
+            if result is None:
+                text = call.content[0].text if call.content else ""
+                result = json.loads(text)
+            if isinstance(result, dict) and "result" in result:
+                result = result["result"]
+            if result.get("status") != "success":
+                self.log_test(
+                    f"sync_tool_{tool_name}", "failed",
+                    result_status=result.get("status"),
+                    error=result.get("error", "Unknown error"),
+                )
                 return False
-
+            self.log_test(f"sync_tool_{tool_name}", "passed", result_status="success")
+            return True
         except Exception as e:
             self.log_test(f"sync_tool_{tool_name}", "error", error=str(e))
             return False
@@ -143,7 +122,7 @@ class MCPTestRunner:
         """Test that example data is available."""
         print("Testing example data availability...")
         try:
-            examples_dir = Path("examples/data")
+            examples_dir = Path(__file__).resolve().parent.parent / "examples" / "data"
             if not examples_dir.exists():
                 self.log_test("examples_availability", "failed",
                              error="Examples directory not found")
@@ -254,12 +233,14 @@ class MCPTestRunner:
             "passed": tests_passed,
             "failed": total_tests - tests_passed,
             "pass_rate": f"{tests_passed/total_tests*100:.1f}%" if total_tests > 0 else "N/A",
-            "ready_for_production": tests_passed == total_tests
+            "smoke_passed": tests_passed == total_tests,
+            # These smoke checks do not cover real prediction or L3 evidence.
+            "ready_for_production": False,
         }
 
         print("\n" + "=" * 50)
         print(f"Tests completed: {tests_passed}/{total_tests} passed ({self.results['summary']['pass_rate']})")
-        print(f"Ready for production: {self.results['summary']['ready_for_production']}")
+        print(f"Smoke checks passed: {self.results['summary']['smoke_passed']}")
 
         return self.results
 
@@ -268,25 +249,22 @@ class MCPTestRunner:
         return json.dumps(self.results, indent=2)
 
 def main():
-    """Run integration tests and generate report."""
+    """Run integration tests and write evidence outside tracked release reports."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--report-dir", required=True)
+    args = parser.parse_args()
+    report_dir = Path(args.report_dir).resolve()
+    report_dir.mkdir(parents=True, exist_ok=True)
+
     runner = MCPTestRunner("src/server.py")
     results = runner.run_all_tests()
-
-    # Save JSON results
     json_report = runner.generate_report()
-    with open("reports/step7_integration_raw.json", "w") as f:
-        f.write(json_report)
-
-    # Generate markdown report
-    report_md = generate_markdown_report(results)
-    with open("reports/step7_integration.md", "w") as f:
-        f.write(report_md)
-
-    print(f"\nReports saved:")
-    print(f"  JSON: reports/step7_integration_raw.json")
-    print(f"  Markdown: reports/step7_integration.md")
-
-    return results["summary"]["ready_for_production"]
+    (report_dir / "step7_integration_raw.json").write_text(json_report, encoding="utf-8")
+    (report_dir / "step7_integration.md").write_text(
+        generate_markdown_report(results), encoding="utf-8"
+    )
+    print(f"\nReports saved to: {report_dir}")
+    return results["summary"]["smoke_passed"]
 
 def generate_markdown_report(results: Dict[str, Any]) -> str:
     """Generate markdown report from test results."""
@@ -305,7 +283,8 @@ def generate_markdown_report(results: Dict[str, Any]) -> str:
 | Passed | {results['summary']['passed']} |
 | Failed | {results['summary']['failed']} |
 | Pass Rate | {results['summary']['pass_rate']} |
-| Ready for Production | {'✅ Yes' if results['summary']['ready_for_production'] else '❌ No'} |
+| Smoke Checks Passed | {'✅ Yes' if results['summary']['smoke_passed'] else '❌ No'} |
+| Production Ready | ❌ No (requires full real-model and L3 evidence) |
 
 ## Detailed Test Results
 

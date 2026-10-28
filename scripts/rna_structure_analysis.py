@@ -27,6 +27,8 @@ from typing import Union, Optional, Dict, Any, List
 import numpy as np
 import pandas as pd
 
+from lib.config import load_config_file, resolve_config
+
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
@@ -45,6 +47,8 @@ def setup_logging(output_dir: Path, log_level: str = "INFO") -> logging.Logger:
 
     logger = logging.getLogger('RhoFold_Analysis')
     logger.setLevel(getattr(logging, log_level.upper()))
+    logger.handlers.clear()
+    logger.propagate = False
 
     formatter = logging.Formatter('%(asctime)s - %(levelname)s: %(message)s')
 
@@ -113,7 +117,11 @@ def parse_pdb_file(pdb_file: Path) -> Dict[str, Any]:
 def analyze_structure_quality(pdb_data: Dict[str, Any]) -> Dict[str, Any]:
     """Analyze structure quality metrics. Inlined from original."""
     if not pdb_data['confidence_scores']:
-        return {}
+        return {
+            'length': pdb_data.get('length', len(pdb_data.get('sequence', ''))),
+            'confidence_source': 'not_available',
+            'avg_confidence': None,
+        }
 
     confidence_scores = np.array(pdb_data['confidence_scores'])
 
@@ -146,6 +154,42 @@ def analyze_structure_quality(pdb_data: Dict[str, Any]) -> Dict[str, Any]:
 
     return quality_metrics
 
+
+def quality_from_plddt(plddt, length: int) -> Dict[str, Any]:
+    """Compute all quality metrics from the canonical NPZ pLDDT vector."""
+    values = np.asarray(plddt, dtype=float).reshape(-1)
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        return {
+            'length': length,
+            'confidence_source': 'not_available',
+            'avg_confidence': None,
+        }
+    if float(np.max(values)) <= 1.0:
+        values = values * 100.0
+    very_high = np.sum(values >= 90)
+    confident = np.sum((values >= 70) & (values < 90))
+    low = np.sum((values >= 50) & (values < 70))
+    very_low = np.sum(values < 50)
+    total = len(values)
+    return {
+        'length': length,
+        'confidence_source': 'npz_plddt',
+        'avg_confidence': float(np.mean(values)),
+        'min_confidence': float(np.min(values)),
+        'max_confidence': float(np.max(values)),
+        'std_confidence': float(np.std(values)),
+        'median_confidence': float(np.median(values)),
+        'very_high_conf_residues': int(very_high),
+        'confident_residues': int(confident),
+        'low_conf_residues': int(low),
+        'very_low_conf_residues': int(very_low),
+        'very_high_conf_percent': float(100 * very_high / total),
+        'confident_percent': float(100 * confident / total),
+        'low_conf_percent': float(100 * low / total),
+        'very_low_conf_percent': float(100 * very_low / total),
+    }
+
 def load_results_npz(npz_file: Path) -> Dict[str, Any]:
     """Load and analyze RhoFold results.npz file. Inlined from original."""
     try:
@@ -163,7 +207,9 @@ def load_results_npz(npz_file: Path) -> Dict[str, Any]:
                 'mean': float(np.mean(plddt)),
                 'std': float(np.std(plddt)),
                 'min': float(np.min(plddt)),
-                'max': float(np.max(plddt))
+                'max': float(np.max(plddt)),
+                'median': float(np.median(plddt)),
+                'raw': np.asarray(plddt).reshape(-1).tolist(),
             }
 
         if 'ss_prob_map' in data:
@@ -285,14 +331,37 @@ def analyze_single_prediction(output_info: Dict[str, Any], config: Dict[str, Any
             pdb_file = files['unrelaxed_pdb']
             analysis['structure_source'] = 'unrelaxed'
 
+        pdb_data = None
         if pdb_file:
             pdb_data = parse_pdb_file(Path(pdb_file))
-            analysis['structure_quality'] = analyze_structure_quality(pdb_data)
             analysis['sequence'] = pdb_data['sequence']
 
         # Analyze results NPZ file
         if files['results_npz']:
             analysis['results_data'] = load_results_npz(Path(files['results_npz']))
+
+        # RhoFold writes pLDDT in results.npz. PDB B-factors are only a fallback
+        # because Amber can zero-scale them and missing data must not read as 0.
+        plddt_stats = analysis['results_data'].get('plddt_stats')
+        if plddt_stats:
+            length = (
+                pdb_data.get('length') if pdb_data else len(plddt_stats['raw'])
+            )
+            analysis['structure_quality'] = quality_from_plddt(
+                plddt_stats['raw'], length
+            )
+        elif pdb_data and any(value != 0 for value in pdb_data['confidence_scores']):
+            quality = analyze_structure_quality(pdb_data)
+            quality['confidence_source'] = 'pdb_bfactor_fallback'
+            analysis['structure_quality'] = quality
+        else:
+            analysis['structure_quality'] = {
+                'length': (
+                    pdb_data.get('length') if pdb_data else 0
+                ),
+                'confidence_source': 'not_available',
+                'avg_confidence': None,
+            }
 
         # Analyze secondary structure
         if files['secondary_structure_ct']:
@@ -336,7 +405,7 @@ def run_structure_analysis(
         >>> print(result['summary'])
     """
     # Setup
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = resolve_config(DEFAULT_CONFIG, config, kwargs, set(DEFAULT_CONFIG))
     input_dirs = [Path(d) for d in input_dirs]
 
     # Setup output directory
@@ -345,6 +414,7 @@ def run_structure_analysis(
     else:
         output_dir = Path("analysis") / "structure_analysis"
 
+    output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Setup logging
@@ -402,10 +472,19 @@ def run_structure_analysis(
         'success_rate': successful / len(all_outputs) * 100 if all_outputs else 0
     }
 
-    if valid_analyses:
+    if valid_analyses and any(
+        a['structure_quality'].get('avg_confidence') is not None
+        for a in valid_analyses
+    ):
         # Collect quality metrics
-        confidences = [a['structure_quality']['avg_confidence'] for a in valid_analyses]
-        lengths = [a['structure_quality']['length'] for a in valid_analyses]
+        confidences = [
+            a['structure_quality']['avg_confidence']
+            for a in valid_analyses
+            if a['structure_quality'].get('avg_confidence') is not None
+        ]
+        lengths = [
+            a['structure_quality'].get('length', 0) for a in valid_analyses
+        ]
 
         summary.update({
             'avg_confidence': float(np.mean(confidences)),
@@ -450,7 +529,14 @@ def run_structure_analysis(
             else:
                 quality = analysis.get('structure_quality', {})
                 if quality:
-                    f.write(f"✓ {name}: length={quality['length']}, confidence={quality['avg_confidence']:.2f}\n")
+                    confidence = quality.get('avg_confidence')
+                    confidence_text = (
+                        f"{confidence:.2f}" if confidence is not None else "not available"
+                    )
+                    f.write(
+                        f"✓ {name}: length={quality.get('length', 0)}, "
+                        f"confidence={confidence_text}\n"
+                    )
                 else:
                     f.write(f"? {name}: No structure quality data\n")
 
@@ -557,10 +643,7 @@ def main():
     args = parser.parse_args()
 
     # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(Path(args.config)) if args.config else None
 
     # Override config with CLI arguments
     overrides = {}

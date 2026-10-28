@@ -1,7 +1,7 @@
 # RhoFold MCP Integration Test Results
 
 ## Test Information
-- **Test Date**: 2025-12-24T11:41:54.133355
+- **Test Date**: 2026-10-28T23:59:22.529429
 - **Server Name**: RhoFold
 - **Server Path**: src/server.py
 
@@ -10,10 +10,10 @@
 | Metric | Value |
 |--------|-------|
 | Total Tests | 6 |
-| Passed | 4 |
-| Failed | 2 |
-| Pass Rate | 66.7% |
-| Ready for Production | ❌ No |
+| Passed | 6 |
+| Failed | 0 |
+| Pass Rate | 100.0% |
+| Ready for Production | ❌ No (historical smoke only) |
 
 ## Detailed Test Results
 
@@ -33,14 +33,14 @@
 
 ### job_system
 - **Status**: ✅ Passed
-- **Jobs_Dir**: /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/jobs
+- **Jobs_Dir**: /data1024/macromnex/mcp/rhofold_mcp/jobs
 - **Existing_Jobs**: 0
 
 ### sync_tool_validate_rna_sequence
-- **Status**: ⚠️ Error
-- **Error**: 'FunctionTool' object is not callable
+- **Status**: ✅ Passed
+- **Result_Status**: success
 
 ### sync_tool_get_example_data_info
-- **Status**: ⚠️ Error
-- **Error**: 'FunctionTool' object is not callable
+- **Status**: ✅ Passed
+- **Result_Status**: success
 

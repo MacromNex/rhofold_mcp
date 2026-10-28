@@ -1,48 +1,48 @@
 {
-  "test_date": "2025-12-24T11:41:54.133355",
+  "test_date": "2026-10-28T23:59:22.529429",
   "server_name": "RhoFold",
   "server_path": "src/server.py",
   "tests": {
     "server_startup": {
       "status": "passed",
-      "timestamp": "2025-12-24T11:41:55.299906",
+      "timestamp": "2026-10-28T23:59:24.242392",
       "output": "Server imports and initializes correctly"
     },
     "tool_availability": {
       "status": "passed",
-      "timestamp": "2025-12-24T11:41:55.299934",
+      "timestamp": "2026-10-28T23:59:24.242451",
       "expected": 14,
       "found": 14
     },
     "examples_availability": {
       "status": "passed",
-      "timestamp": "2025-12-24T11:41:55.300146",
+      "timestamp": "2026-10-28T23:59:24.242876",
       "example_dirs": 16,
       "fasta_files": 3
     },
     "job_system": {
       "status": "passed",
-      "timestamp": "2025-12-24T11:41:55.300207",
-      "jobs_dir": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/jobs",
+      "timestamp": "2026-10-28T23:59:24.242995",
+      "jobs_dir": "/data1024/macromnex/mcp/rhofold_mcp/jobs",
       "existing_jobs": 0
     },
     "sync_tool_validate_rna_sequence": {
-      "status": "error",
-      "timestamp": "2025-12-24T11:41:55.300217",
-      "error": "'FunctionTool' object is not callable"
+      "status": "passed",
+      "timestamp": "2026-10-28T23:59:24.243144",
+      "result_status": "success"
     },
     "sync_tool_get_example_data_info": {
-      "status": "error",
-      "timestamp": "2025-12-24T11:41:55.300223",
-      "error": "'FunctionTool' object is not callable"
+      "status": "passed",
+      "timestamp": "2026-10-28T23:59:24.244649",
+      "result_status": "success"
     }
   },
   "issues": [],
   "summary": {
     "total_tests": 6,
-    "passed": 4,
-    "failed": 2,
-    "pass_rate": "66.7%",
+    "passed": 6,
+    "failed": 0,
+    "pass_rate": "100.0%",
     "ready_for_production": false
   }
 }

@@ -5,7 +5,7 @@
 ### Prompt 1: List All Tools
 "What MCP tools are available from RhoFold? Give me a brief description of each."
 
-Expected: Should list all 12 tools with descriptions.
+Expected: Should list all 14 tools with descriptions.
 
 ### Prompt 2: Tool Details
 "Explain how to use the predict_rna_structure tool, including all parameters."

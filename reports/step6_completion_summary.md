@@ -4,7 +4,7 @@
 
 **Completion Date**: 2024-12-24
 **Total Development Time**: ~45 minutes
-**Server Status**: ✅ Production Ready
+**Server Status**: Historical snapshot; see current audit ledger for readiness
 
 ## 🎯 Mission Accomplished
 
@@ -16,7 +16,7 @@ Successfully converted the clean scripts from Step 5 into a comprehensive MCP se
 
 | Component | Status | Location | Description |
 |-----------|--------|----------|-------------|
-| **MCP Server** | ✅ Complete | `src/server.py` | Main FastMCP server with 11 tools |
+| **MCP Server** | ✅ Complete | `src/server.py` | Main FastMCP server with 14 tools |
 | **Job Manager** | ✅ Complete | `src/jobs/manager.py` | Background job execution system |
 | **Sync Tools** | ✅ Complete | Server tools 1-5 | Fast operations (<10 min) |
 | **Submit Tools** | ✅ Complete | Server tools 6-10 | Long-running operations (>10 min) |
@@ -113,7 +113,7 @@ Successfully converted the clean scripts from Step 5 into a comprehensive MCP se
 ✅ **Job manager initializes correctly**
 ✅ **All script functions importable**
 ✅ **FastMCP tools register without errors**
-✅ **Help system shows all 15 tools**
+✅ **Help system shows all 14 tools**
 
 ### Component Tests
 ✅ **Job manager CRUD operations work**
@@ -132,7 +132,7 @@ Successfully converted the clean scripts from Step 5 into a comprehensive MCP se
 
 ### Comprehensive Documentation Package
 1. **`reports/step6_mcp_tools.md`** - Complete tool reference (1,500+ lines)
-   - All 15 tools documented with parameters and examples
+   - All 14 tools documented with parameters and examples
    - Workflow examples for common use cases
    - Error handling and troubleshooting guide
    - Performance guidelines and optimization tips
@@ -198,9 +198,9 @@ Successfully converted the clean scripts from Step 5 into a comprehensive MCP se
 
 ## 🎉 Final Status
 
-**🎯 MISSION ACCOMPLISHED**
+**HISTORICAL SNAPSHOT**
 
-The RhoFold MCP server is production-ready with:
+The historical RhoFold MCP snapshot described:
 - **15 comprehensive tools** covering all RhoFold+ functionality
 - **Dual API design** for both interactive and batch use
 - **Complete job management system** with persistence and monitoring
@@ -218,4 +218,4 @@ The RhoFold MCP server is production-ready with:
 3. Start using RNA structure prediction tools immediately
 4. Scale to large-scale batch processing as needed
 
-**Status**: ✅ **COMPLETE - PRODUCTION READY**
+**Status**: Historical document; current readiness is determined by the audit ledger.

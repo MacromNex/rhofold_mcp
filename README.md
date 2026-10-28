@@ -56,6 +56,7 @@ RhoFold MCP provides comprehensive RNA 3D structure prediction capabilities thro
 - Conda or Mamba (mamba recommended for faster installation)
 - Python 3.10+ (for MCP)
 - Python 3.7.12 (for RhoFold dependencies)
+- PyTorch 1.13+ in the RhoFold environment (safe `weights_only` checkpoint loading)
 - ~10GB disk space for environments
 - CUDA support optional (5-10x speedup)
 
@@ -68,7 +69,7 @@ cd rhofold_mcp
 bash quick_setup.sh
 ```
 
-This will automatically create both the MCP environment and the legacy RhoFold environment.
+This fetches the pinned `ml4bio/RhoFold` source at `6bdfbda720184409eb682ce08c05d258162ddc48`, then creates both environments. Setup fails closed if the source cannot be provisioned.
 
 ### Manual Installation (Alternative)
 
@@ -81,6 +82,8 @@ mamba activate ./env
 pip install fastmcp loguru pandas numpy tqdm
 
 # Create RhoFold environment
+git clone https://github.com/ml4bio/RhoFold.git repo/RhoFold
+git -C repo/RhoFold checkout --detach 6bdfbda720184409eb682ce08c05d258162ddc48
 mamba env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37
 mamba run -p ./env_py37 pip install -e repo/RhoFold/
 ```
@@ -113,14 +116,14 @@ python scripts/rna_single_sequence_prediction.py \
   --input examples/data/3owzA/3owzA.fasta \
   --output results/single_prediction \
   --device cpu \
-  --relax_steps 1000
+  --relax-steps 1000
 ```
 
 **Parameters:**
 - `--input, -i`: Path to RNA sequence in FASTA format (required)
 - `--output, -o`: Output directory for prediction results (default: auto-generated)
 - `--device`: Computation device - cpu, cuda:0, etc. (default: cpu)
-- `--relax_steps`: Number of Amber relaxation steps (default: 1000)
+- `--relax-steps`: Number of Amber relaxation steps (default: 1000)
 
 #### MSA-Enhanced Prediction
 
@@ -137,7 +140,7 @@ python scripts/rna_msa_prediction.py \
 - `--msa, -m`: Path to Multiple Sequence Alignment in A3M format (required)
 - `--output, -o`: Output directory for results (default: auto-generated)
 - `--device`: Computation device (default: cpu)
-- `--relax_steps`: Amber relaxation steps (default: 1000)
+- `--relax-steps`: Amber relaxation steps (default: 1000)
 
 #### Batch Processing
 
@@ -204,8 +207,8 @@ Add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "RhoFold": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/src/server.py"]
+      "command": "/absolute/path/to/rhofold_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rhofold_mcp/src/server.py"]
     }
   }
 }
@@ -278,8 +281,8 @@ Add to `~/.gemini/settings.json`:
 {
   "mcpServers": {
     "RhoFold": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhofold_mcp/src/server.py"]
+      "command": "/absolute/path/to/rhofold_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rhofold_mcp/src/server.py"]
     }
   }
 }
@@ -318,7 +321,7 @@ These tools return a job_id for tracking (> 10 minutes):
 
 | Tool | Description | Parameters |
 |------|-------------|------------|
-| `submit_batch_rna_prediction` | Batch processing of multiple RNA sequences | `input_dir`, `multi_fasta`, `output_dir`, `max_sequences`, `device`, `job_name` |
+| `submit_batch_rna_prediction` | Batch processing of multiple RNA sequences | `input_dir`, `multi_fasta`, `output_dir`, `max_sequences`, `device`, `relax_steps`, `job_name` |
 | `submit_large_sequence_prediction` | Single sequence prediction (background) | `input_file`, `output_dir`, `device`, `relax_steps`, `job_name` |
 | `submit_msa_prediction` | MSA-based prediction (background) | `fasta_file`, `msa_file`, `output_dir`, `device`, `relax_steps`, `job_name` |
 | `submit_comprehensive_analysis` | Large-scale structure analysis | `prediction_results_dir`, `output_dir`, `job_name` |
@@ -354,8 +357,8 @@ Use predict_rna_structure to process @examples/data/3owzA/3owzA.fasta and save r
 ```
 
 **Expected Output:**
-- `unrelaxed_model.pdb`: Raw 3D structure prediction
-- `relaxed_model.pdb`: Amber-refined structure
+- `unrelaxed_<steps>_model.pdb`: Raw 3D structure prediction
+- `relaxed_<steps>_model.pdb`: Amber-refined structure
 - `ss.ct`: Secondary structure in CT format
 - `results.npz`: Distance maps and confidence scores
 
@@ -416,21 +419,26 @@ The `configs/` directory contains configuration templates:
 
 | Config | Description | Parameters |
 |--------|-------------|------------|
-| `default.json` | General purpose settings | device, relax_steps, output_format |
-| `single_sequence_prediction.json` | Single sequence specific settings | device, relax_steps |
-| `msa_prediction.json` | MSA-enhanced prediction settings | device, relax_steps, msa_params |
-| `batch_prediction.json` | Batch processing configuration | max_sequences, parallel_jobs, device |
-| `structure_analysis.json` | Analysis and validation settings | export_formats, quality_metrics |
+| `default.json` | General prediction defaults | device, checkpoint_path, relax_steps, log_level |
+| `single_sequence_prediction.json` | Single-sequence settings | device, checkpoint_path, relax_steps, validate_sequence, log_level |
+| `msa_prediction.json` | MSA settings | device, checkpoint_path, relax_steps, msa_depth, log_level |
+| `batch_prediction.json` | Batch settings | device, checkpoint_path, relax_steps, max_sequences, log_level |
+| `structure_analysis.json` | Analysis settings | log_level, export_csv, include_unrelaxed |
+
+Configuration is strict: unknown or unsupported keys fail instead of being
+silently ignored. The default checkpoint is resolved from the project root,
+not from the caller's current directory. Missing checkpoints are fetched only
+from the pinned revision with size/SHA-256 verification; set
+`download_if_missing` to `false` to fail closed instead.
 
 ### Config Example
 
 ```json
 {
   "device": "cpu",
+  "checkpoint_path": "./pretrained/rhofold_pretrained_params.pt",
   "relax_steps": 1000,
-  "output_format": "pdb",
-  "quality_checks": true,
-  "save_intermediate": false
+  "log_level": "INFO"
 }
 ```
 
@@ -554,13 +562,13 @@ fastmcp dev src/server.py
 
 ## License
 
-This MCP server is based on [RhoFold](https://github.com/RFOLD/RhoFold) and distributed under the same license terms.
+This MCP server is based on [RhoFold](https://github.com/ml4bio/RhoFold) and distributed under the same license terms.
 
 ## Credits
 
 - **RhoFold**: Original RNA structure prediction model by the RhoFold team
 - **FastMCP**: MCP framework for AI assistant integration
-- **Original Repository**: [RhoFold GitHub](https://github.com/RFOLD/RhoFold)
+- **Original Repository**: [RhoFold GitHub](https://github.com/ml4bio/RhoFold)
 
 ---
 
@@ -577,4 +585,4 @@ If you use RhoFold MCP in your research, please cite the original RhoFold paper:
 }
 ```
 
-For questions or support, please refer to the [original RhoFold repository](https://github.com/RFOLD/RhoFold) or create an issue in the MCP repository.
+For questions or support, please refer to the [original RhoFold repository](https://github.com/ml4bio/RhoFold) or create an issue in the MCP repository.

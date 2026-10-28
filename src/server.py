@@ -11,6 +11,8 @@ This server wraps the clean scripts from the scripts/ directory and provides:
 - Job management for background processing
 """
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional, List, Union, Dict, Any
@@ -36,9 +38,99 @@ from jobs.manager import job_manager
 # Setup logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.WARNING)
 
 # Create MCP server
 mcp = FastMCP("RhoFold")
+
+# Prediction dependencies belong to the isolated RhoFold environment. Keep the
+# MCP process on its own interpreter and delegate every heavy path to a CLI.
+def _prediction_python() -> Path:
+    configured = os.environ.get("RHOFOLD_PREDICTION_PYTHON")
+    executable = Path(configured) if configured else MCP_ROOT / "env_py37" / "bin" / "python"
+    if not executable.is_file():
+        raise RuntimeError(
+            f"RhoFold Python environment not found: {executable}. "
+            "Run quick_setup.sh or set RHOFOLD_PREDICTION_PYTHON."
+        )
+    return executable
+
+
+def _collect_files(output_dir: Path) -> List[Dict[str, Any]]:
+    files = []
+    if output_dir.is_dir():
+        for path in output_dir.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                files.append(
+                    {
+                        "path": str(path.relative_to(output_dir)),
+                        "size_bytes": path.stat().st_size,
+                    }
+                )
+    return files
+
+
+def _run_prediction_cli(
+    script_name: str,
+    command_args: List[str],
+    output_dir: Optional[Path],
+    timeout: int = 3600,
+    extra_args: Optional[List[str]] = None,
+) -> dict:
+    """Run one advertised prediction CLI in the isolated project environment."""
+    output_dir = (
+        Path(output_dir).expanduser().resolve()
+        if output_dir is not None
+        else (MCP_ROOT / "output" / Path(script_name).stem).resolve()
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    script = SCRIPTS_DIR / script_name
+    if not script.is_file():
+        return {"status": "error", "error": f"Prediction script not found: {script}"}
+
+    argv = [str(_prediction_python()), str(script)]
+    argv.extend(str(item) for item in command_args)
+    if extra_args:
+        argv.extend(str(item) for item in extra_args)
+    argv.extend(["--output", str(output_dir)])
+    log_path = output_dir / "mcp_cli.log"
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=str(MCP_ROOT),
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        log_path.write_text(
+            (exc.stdout or "") + "\n" + (exc.stderr or ""), encoding="utf-8"
+        )
+        return {
+            "status": "error",
+            "error": f"Prediction timed out after {timeout} seconds",
+            "log": str(log_path),
+        }
+    log_path.write_text(
+        (completed.stdout or "") + "\n" + (completed.stderr or ""), encoding="utf-8"
+    )
+    if completed.returncode != 0:
+        detail = ((completed.stderr or "") + (completed.stdout or ""))[-4000:]
+        return {
+            "status": "error",
+            "error": f"Prediction exited with code {completed.returncode}: {detail}",
+            "log": str(log_path),
+        }
+    return {
+        "status": "success",
+        "output_dir": str(output_dir),
+        "result": {
+            "output_dir": str(output_dir),
+            "files_created": _collect_files(output_dir),
+            "log": str(log_path),
+        },
+    }
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -103,7 +195,7 @@ def list_jobs(status: Optional[str] = None) -> dict:
     List all submitted jobs.
 
     Args:
-        status: Filter by status (pending, running, completed, failed, cancelled)
+        status: Filter by status (pending, running, completed, failed, cancelled, interrupted)
 
     Returns:
         List of jobs with their status
@@ -140,22 +232,25 @@ def predict_rna_structure(
         predict_rna_structure("examples/data/3owzA/3owzA.fasta", "results/3owzA_output")
     """
     try:
-        from rna_single_sequence_prediction import run_single_sequence_prediction
-
-        result = run_single_sequence_prediction(
-            input_file=input_file,
-            output_file=output_file,
-            device=device,
-            relax_steps=relax_steps
+        if relax_steps < 0:
+            return {"status": "error", "error": "relax_steps must be non-negative"}
+        input_path = Path(input_file).expanduser().resolve()
+        if not input_path.is_file():
+            return {"status": "error", "error": f"File not found: {input_path}"}
+        return _run_prediction_cli(
+            "rna_single_sequence_prediction.py",
+            [
+                "--input",
+                str(input_path),
+                "--device",
+                device,
+                "--relax-steps",
+                str(relax_steps),
+            ],
+            Path(output_file) if output_file else None,
         )
-        return {"status": "success", **result}
     except FileNotFoundError as e:
         return {"status": "error", "error": f"File not found: {e}"}
-    except ImportError as e:
-        return {
-            "status": "error",
-            "error": f"RhoFold modules not available: {e}. Ensure you're using the env_py37 environment."
-        }
     except Exception as e:
         logger.error(f"RNA structure prediction failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -192,23 +287,30 @@ def predict_rna_structure_with_msa(
         )
     """
     try:
-        from rna_msa_prediction import run_msa_prediction
-
-        result = run_msa_prediction(
-            fasta_file=fasta_file,
-            msa_file=msa_file,
-            output_file=output_file,
-            device=device,
-            relax_steps=relax_steps
+        if relax_steps < 0:
+            return {"status": "error", "error": "relax_steps must be non-negative"}
+        fasta_path = Path(fasta_file).expanduser().resolve()
+        msa_path = Path(msa_file).expanduser().resolve()
+        if not fasta_path.is_file():
+            return {"status": "error", "error": f"File not found: {fasta_path}"}
+        if not msa_path.is_file():
+            return {"status": "error", "error": f"File not found: {msa_path}"}
+        return _run_prediction_cli(
+            "rna_msa_prediction.py",
+            [
+                "--fasta",
+                str(fasta_path),
+                "--msa",
+                str(msa_path),
+                "--device",
+                device,
+                "--relax-steps",
+                str(relax_steps),
+            ],
+            Path(output_file) if output_file else None,
         )
-        return {"status": "success", **result}
     except FileNotFoundError as e:
         return {"status": "error", "error": f"File not found: {e}"}
-    except ImportError as e:
-        return {
-            "status": "error",
-            "error": f"RhoFold modules not available: {e}. Ensure you're using the env_py37 environment."
-        }
     except Exception as e:
         logger.error(f"MSA-based RNA structure prediction failed: {e}")
         return {"status": "error", "error": str(e)}
@@ -242,7 +344,7 @@ def analyze_rna_structures(
         from rna_structure_analysis import run_structure_analysis
 
         result = run_structure_analysis(
-            input_dir=input_dir,
+            input_dirs=[input_dir],
             output_file=output_file,
             export_csv=export_csv,
             include_unrelaxed=include_unrelaxed
@@ -294,29 +396,33 @@ def submit_batch_rna_prediction(
     """
     script_path = str(SCRIPTS_DIR / "rna_batch_prediction.py")
 
-    args = {
-        "device": device,
-        "relax_steps": relax_steps
-    }
-
+    command_args = ["--device", device, "--relax-steps", str(relax_steps)]
     if input_dir:
-        args["input_dir"] = input_dir
+        command_args.extend(["--input_dir", input_dir])
     elif multi_fasta:
-        args["multi_fasta"] = multi_fasta
+        command_args.extend(["--multi_fasta", multi_fasta])
     else:
         return {
             "status": "error",
             "error": "Either input_dir or multi_fasta must be provided"
         }
-
-    if output_dir:
-        args["output"] = output_dir
-    if max_sequences:
-        args["max_sequences"] = max_sequences
+    if max_sequences is not None:
+        if max_sequences < 1:
+            return {"status": "error", "error": "max_sequences must be positive"}
+        command_args.extend(["--max_sequences", str(max_sequences)])
 
     return job_manager.submit_job(
         script_path=script_path,
-        args=args,
+        args={
+            "input_dir": input_dir,
+            "multi_fasta": multi_fasta,
+            "device": device,
+            "relax_steps": relax_steps,
+            "max_sequences": max_sequences,
+            "output": output_dir,
+        },
+        output_dir=output_dir,
+        command_args=command_args,
         job_name=job_name or f"batch_rna_prediction_{max_sequences or 'all'}_sequences"
     )
 
@@ -349,14 +455,24 @@ def submit_large_sequence_prediction(
     """
     script_path = str(SCRIPTS_DIR / "rna_single_sequence_prediction.py")
 
+    if relax_steps < 0:
+        return {"status": "error", "error": "relax_steps must be non-negative"}
     return job_manager.submit_job(
         script_path=script_path,
         args={
             "input": input_file,
-            "output": output_dir,
             "device": device,
             "relax_steps": relax_steps
         },
+        output_dir=output_dir,
+        command_args=[
+            "--input",
+            input_file,
+            "--device",
+            device,
+            "--relax-steps",
+            str(relax_steps),
+        ],
         job_name=job_name or f"large_sequence_prediction"
     )
 
@@ -390,15 +506,27 @@ def submit_msa_prediction(
     """
     script_path = str(SCRIPTS_DIR / "rna_msa_prediction.py")
 
+    if relax_steps < 0:
+        return {"status": "error", "error": "relax_steps must be non-negative"}
     return job_manager.submit_job(
         script_path=script_path,
         args={
             "fasta": fasta_file,
             "msa": msa_file,
-            "output": output_dir,
             "device": device,
             "relax_steps": relax_steps
         },
+        output_dir=output_dir,
+        command_args=[
+            "--fasta",
+            fasta_file,
+            "--msa",
+            msa_file,
+            "--device",
+            device,
+            "--relax-steps",
+            str(relax_steps),
+        ],
         job_name=job_name or "msa_based_prediction"
     )
 
@@ -430,9 +558,10 @@ def submit_comprehensive_analysis(
         script_path=script_path,
         args={
             "input": prediction_results_dir,
-            "output": output_dir,
             "export_csv": True
         },
+        output_dir=output_dir,
+        command_args=["--input", prediction_results_dir, "--export_csv"],
         job_name=job_name or "comprehensive_structure_analysis"
     )
 

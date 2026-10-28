@@ -86,7 +86,7 @@ Contains 16 RNA structures with sequence and MSA files:
 
 | ID | Description | Length | Files |
 |----|-------------|--------|-------|
-| 3owzA | RNA structure example | 86 nt | .fasta, .a3m |
+| 3owzA | RNA structure example | 88 nt | .fasta, .a3m |
 | 5ddoA | RNA structure example | Variable | .fasta, .a3m |
 | 4xw7A | RNA structure example | Variable | .fasta, .a3m |
 | 3meiA | RNA structure example | Variable | .fasta, .a3m |
@@ -160,7 +160,7 @@ After running predictions, expect this output structure:
 output/
 ├── prediction_name/
 │   ├── unrelaxed_model.pdb    # Raw prediction
-│   ├── relaxed_1000_model.pdb # Refined structure
+│   ├── relaxed_<steps>_model.pdb # Refined structure
 │   ├── ss.ct                  # Secondary structure
 │   ├── results.npz            # Distance maps & confidence
 │   └── log.txt                # Execution log
