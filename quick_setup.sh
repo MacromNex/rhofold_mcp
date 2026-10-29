@@ -9,6 +9,7 @@ echo "Setting up RhoFold MCP..."
 
 RHOFOLD_REPO_URL="https://github.com/ml4bio/RhoFold.git"
 RHOFOLD_REPO_COMMIT="6bdfbda720184409eb682ce08c05d258162ddc48"
+PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 
 if [ -L repo ] || [ -L repo/RhoFold ]; then
     echo "Refusing to use a symlinked repo or repo/RhoFold directory." >&2
@@ -46,7 +47,7 @@ fi
 (echo "Warning: Neither mamba nor conda found, creating venv instead" && python3 -m venv ./env)
 
 # Install main environment dependencies
-./env/bin/pip install -r requirements.txt
+./env/bin/pip install --index-url "$PIP_INDEX_URL" -r requirements.txt
 
 # Create legacy Python 3.7 environment from RhoFold's environment file
 (command -v mamba >/dev/null 2>&1 && mamba env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37 -y) || \
@@ -58,8 +59,11 @@ fi
 (command -v conda >/dev/null 2>&1 && conda install -p ./env_py37 -c pytorch -c conda-forge 'pytorch=1.13.1' -y)
 
 # Install RhoFold package in legacy environment
-(command -v mamba >/dev/null 2>&1 && mamba run -p ./env_py37 pip install -e repo/RhoFold/) || \
-(command -v conda >/dev/null 2>&1 && conda run -p ./env_py37 pip install -e repo/RhoFold/)
+(command -v mamba >/dev/null 2>&1 && mamba run -p ./env_py37 python -m pip install --index-url "$PIP_INDEX_URL" pytest-runner) || \
+(command -v conda >/dev/null 2>&1 && conda run -p ./env_py37 python -m pip install --index-url "$PIP_INDEX_URL" pytest-runner)
+
+(command -v mamba >/dev/null 2>&1 && mamba run -p ./env_py37 python -m pip install --index-url "$PIP_INDEX_URL" --no-build-isolation --no-deps -e repo/RhoFold/) || \
+(command -v conda >/dev/null 2>&1 && conda run -p ./env_py37 python -m pip install --index-url "$PIP_INDEX_URL" --no-build-isolation --no-deps -e repo/RhoFold/)
 
 echo "Setup complete for RhoFold MCP!"
 echo "To activate main env: conda activate ./env"

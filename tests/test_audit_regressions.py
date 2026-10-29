@@ -862,6 +862,9 @@ def test_requirements_and_docs_match_runtime_contract():
     setup = (ROOT / "quick_setup.sh").read_text(encoding="utf-8")
     assert "pytorch=1.13.1" in setup
     assert "status --porcelain" in setup
+    assert "pytest-runner" in setup
+    assert "--no-build-isolation" in setup
+    assert "https://pypi.tuna.tsinghua.edu.cn/simple" in setup
     assert "RHOFOLD_REPO_COMMIT=" in setup
     assert "RHOFOLD_REPO_COMMIT:-" not in setup
 
