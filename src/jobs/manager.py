@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 SAFE_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 TERMINAL_STATES = {"completed", "failed", "cancelled", "interrupted"}
 MAX_LOG_BYTES = 16 * 1024 * 1024
+OUTPUT_LOCK_NAME = ".rhofold-job-owner"
 
 
 class JobStatus(Enum):
@@ -80,6 +81,38 @@ class JobManager:
 
     def _metadata_path(self, job_id: str) -> Path:
         return self._job_dir(job_id) / "metadata.json"
+
+    def _acquire_output_lock(self, output_dir: Path, job_id: str) -> None:
+        lock_path = output_dir / OUTPUT_LOCK_NAME
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(str(lock_path), flags, 0o600)
+        except FileExistsError as exc:
+            raise ValueError(
+                f"output directory is already reserved: {output_dir}"
+            ) from exc
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(job_id)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def _release_output_lock(self, output_dir: Optional[Path], job_id: str) -> None:
+        if output_dir is None:
+            return
+        lock_path = Path(output_dir) / OUTPUT_LOCK_NAME
+        if lock_path.is_symlink() or not lock_path.is_file():
+            return
+        try:
+            descriptor = os.open(
+                str(lock_path),
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+            )
+            with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+                owner = handle.read().strip()
+            if owner == job_id:
+                lock_path.unlink()
+        except OSError:
+            logger.exception("Failed to release output lock for job %s", job_id)
 
     def _save_metadata(self, job_id: str, metadata: Dict[str, Any]) -> None:
         path = self._metadata_path(job_id)
@@ -209,6 +242,10 @@ class JobManager:
         job_dir.mkdir(mode=0o700)
         effective_output = self._effective_output(job_id, args, output_dir)
         effective_output.mkdir(parents=True, exist_ok=True)
+        try:
+            self._acquire_output_lock(effective_output, job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         serialized = list(command_args or self._serialize_args(str(script), args))
         if not any(item == "--output" for item in serialized):
             serialized.extend(["--output", str(effective_output)])
@@ -231,8 +268,12 @@ class JobManager:
             "supervisor_start_token": self._proc_start_token(os.getpid()),
             "error": None,
         }
-        self._save_metadata(job_id, metadata)
-        self._start_job(job_id, str(script), metadata)
+        try:
+            self._save_metadata(job_id, metadata)
+            self._start_job(job_id, str(script), metadata)
+        except Exception as exc:
+            self._release_output_lock(effective_output, job_id)
+            return {"status": "error", "error": f"Failed to submit job: {exc}"}
         logger.info("Job %s submitted: %s", job_id, metadata["job_name"])
         return {
             "status": "submitted",
@@ -281,6 +322,12 @@ class JobManager:
                 with self._lock:
                     current = self._load_metadata(job_id) or metadata
                     if current.get("cancel_requested"):
+                        self._release_output_lock(
+                            Path(current["output_dir"])
+                            if current.get("output_dir")
+                            else None,
+                            job_id,
+                        )
                         return
                     current["status"] = JobStatus.RUNNING.value
                     current["started_at"] = self._now()
@@ -331,6 +378,9 @@ class JobManager:
                         current["error"] = f"Process exited with code {process.returncode}"
                     current["completed_at"] = self._now()
                     self._save_metadata(job_id, current)
+                    self._release_output_lock(
+                        Path(current["output_dir"]), job_id
+                    )
             except Exception as exc:
                 logger.exception("Job %s failed", job_id)
                 with self._lock:
@@ -340,6 +390,9 @@ class JobManager:
                         current["error"] = str(exc)
                         current["completed_at"] = self._now()
                         self._save_metadata(job_id, current)
+                        self._release_output_lock(
+                            Path(current["output_dir"]), job_id
+                        )
             finally:
                 with self._lock:
                     self._running_jobs.pop(job_id, None)
@@ -352,6 +405,8 @@ class JobManager:
         if output_dir.is_dir():
             for path in output_dir.rglob("*"):
                 if path.is_symlink() or not path.is_file():
+                    continue
+                if path.name == OUTPUT_LOCK_NAME:
                     continue
                 size = path.stat().st_size
                 files.append(
@@ -400,6 +455,10 @@ class JobManager:
             metadata["completed_at"] = self._now()
             metadata["error"] = "Job was interrupted because its process is no longer running"
             self._save_metadata(job_id, metadata)
+            self._release_output_lock(
+                Path(metadata["output_dir"]) if metadata.get("output_dir") else None,
+                job_id,
+            )
 
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         try:
@@ -421,6 +480,12 @@ class JobManager:
                 metadata["error"] = "Job process was not running"
                 with self._lock:
                     self._save_metadata(job_id, metadata)
+                    self._release_output_lock(
+                        Path(metadata["output_dir"])
+                        if metadata.get("output_dir")
+                        else None,
+                        job_id,
+                    )
         result = {
             "job_id": job_id,
             "job_name": metadata.get("job_name"),
@@ -606,6 +671,12 @@ class JobManager:
                 metadata["completed_at"] = self._now()
                 metadata["error"] = "Job or supervisor process was not running"
                 self._save_metadata(job_id, metadata)
+                self._release_output_lock(
+                    Path(metadata["output_dir"])
+                    if metadata.get("output_dir")
+                    else None,
+                    job_id,
+                )
                 return {"status": "error", "error": f"Job {job_id} not running"}
 
             metadata["cancel_requested"] = True
@@ -621,6 +692,10 @@ class JobManager:
                     process=process,
                     token=metadata.get("process_start_token"),
                 )
+            self._release_output_lock(
+                Path(metadata["output_dir"]) if metadata.get("output_dir") else None,
+                job_id,
+            )
             logger.info("Job %s cancelled", job_id)
             return {"status": "success", "message": f"Job {job_id} cancelled"}
 

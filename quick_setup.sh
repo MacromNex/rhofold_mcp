@@ -49,8 +49,8 @@ fi
 ./env/bin/pip install -r requirements.txt
 
 # Create legacy Python 3.7 environment from RhoFold's environment file
-(command -v mamba >/dev/null 2>&1 && mamba env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37) || \
-(command -v conda >/dev/null 2>&1 && conda env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37)
+(command -v mamba >/dev/null 2>&1 && mamba env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37 -y) || \
+(command -v conda >/dev/null 2>&1 && conda env create -f repo/RhoFold/envs/environment_linux.yaml -p ./env_py37 -y)
 
 # torch.load(weights_only=True) is the safe checkpoint boundary and exists in
 # PyTorch >= 1.13. The historical upstream YAML pins 1.10.2.

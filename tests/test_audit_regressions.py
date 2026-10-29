@@ -985,6 +985,112 @@ def test_sync_prediction_tools_delegate_to_project_environment(monkeypatch, tmp_
     assert "--relax-steps" in calls[0][1]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
+def test_sync_timeout_kills_child_process_group(monkeypatch, tmp_path):
+    """P2-009: synchronous timeout must clean the whole process tree."""
+    server = _load_module("rhofold_server_timeout", SRC / "server.py")
+    server.SCRIPTS_DIR = tmp_path
+    server.MCP_ROOT = tmp_path
+    monkeypatch.setattr(server, "_prediction_python", lambda: Path(sys.executable))
+    child_pid_file = tmp_path / "child.pid"
+    script = tmp_path / "fake_timeout.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],"
+        "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n"
+        f"Path({str(child_pid_file)!r}).write_text(str(child.pid))\n"
+        "while True: time.sleep(1)\n",
+        encoding="utf-8",
+    )
+    result = server._run_prediction_cli(
+        "fake_timeout.py", [], tmp_path / "out", timeout=1
+    )
+    assert result["status"] == "error"
+    assert "timed out" in result["error"]
+    child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+    assert not Path(f"/proc/{child_pid}").exists()
+
+
+def test_concurrent_jobs_reject_shared_output_root(tmp_path):
+    """P2-010: an output root cannot be owned by two active jobs."""
+    manager = _load_module("jobs_manager_output_lock", SRC / "jobs" / "manager.py")
+    script = tmp_path / "sleep.py"
+    _write_sleep_fixture(script)
+    output = tmp_path / "shared"
+    job_manager = manager.JobManager(tmp_path / "jobs", python_executable=sys.executable)
+    first = job_manager.submit_job(
+        str(script),
+        {"sleep": 20, "output": str(output)},
+        output_dir=str(output),
+        command_args=["--sleep", "20"],
+    )
+    assert first["status"] == "submitted"
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if job_manager.get_job_status(first["job_id"]).get("status") == "running":
+            break
+        time.sleep(0.05)
+    second = job_manager.submit_job(
+        str(script),
+        {"sleep": 20, "output": str(output)},
+        output_dir=str(output),
+        command_args=["--sleep", "20"],
+    )
+    assert second["status"] == "error"
+    assert "reserved" in second["error"].lower()
+    job_manager.cancel_job(first["job_id"])
+
+
+@pytest.mark.parametrize(
+    ("module_name", "filename"),
+    [
+        ("rna_single_sequence_prediction", "log.txt"),
+        ("rna_msa_prediction", "log.txt"),
+        ("rna_batch_prediction", "batch_log.txt"),
+        ("rna_structure_analysis", "analysis_log.txt"),
+    ],
+)
+def test_script_logging_does_not_follow_symlinks(tmp_path, module_name, filename):
+    """P2-011: script log files must reject pre-existing symlinks."""
+    module = _load_module(f"log_probe_{module_name}", SCRIPTS / f"{module_name}.py")
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("SENTINEL\n", encoding="utf-8")
+    output = tmp_path / "out"
+    output.mkdir()
+    (output / filename).symlink_to(sentinel)
+    with pytest.raises((OSError, ValueError)):
+        module.setup_logging(output, "INFO")
+    assert sentinel.read_text(encoding="utf-8") == "SENTINEL\n"
+
+
+def test_server_cli_log_does_not_follow_symlink(monkeypatch, tmp_path):
+    """P2-011: MCP sync log publication must not follow symlinks."""
+    server = _load_module("rhofold_server_log_symlink", SRC / "server.py")
+    server.SCRIPTS_DIR = tmp_path
+    server.MCP_ROOT = tmp_path
+    monkeypatch.setattr(server, "_prediction_python", lambda: Path(sys.executable))
+    (tmp_path / "fake_ok.py").write_text("print('ok')\n", encoding="utf-8")
+    output = tmp_path / "out"
+    output.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("SENTINEL\n", encoding="utf-8")
+    (output / "mcp_cli.log").symlink_to(sentinel)
+    result = server._run_prediction_cli("fake_ok.py", [], output, timeout=5)
+    assert result["status"] == "error"
+    assert sentinel.read_text(encoding="utf-8") == "SENTINEL\n"
+
+
+def test_quick_setup_env_create_is_noninteractive():
+    """P2-012: the documented setup command must not wait for a prompt."""
+    setup = (ROOT / "quick_setup.sh").read_text(encoding="utf-8")
+    env_create_lines = [
+        line for line in setup.splitlines() if "env create" in line
+    ]
+    assert env_create_lines
+    assert all("-y" in line for line in env_create_lines)
+
+
 def test_integration_runner_does_not_write_tracked_reports(tmp_path):
     """BUG-RHOFOLD-016: smoke evidence must not overwrite release claims."""
     report_dir = tmp_path / "reports"

@@ -12,8 +12,10 @@ This server wraps the clean scripts from the scripts/ directory and provides:
 """
 
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional, List, Union, Dict, Any
 import logging
@@ -32,8 +34,9 @@ except ImportError:
     print("FastMCP not installed. Please run: pip install fastmcp")
     sys.exit(1)
 
-# Import job manager
+# Import job manager and shared safe I/O helpers
 from jobs.manager import job_manager
+from lib.paths import open_text_no_follow
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -70,6 +73,35 @@ def _collect_files(output_dir: Path) -> List[Dict[str, Any]]:
     return files
 
 
+def _write_cli_log(log_path: Path, content: str) -> Optional[str]:
+    try:
+        with open_text_no_follow(log_path, "w", encoding="utf-8") as handle:
+            handle.write(content)
+    except OSError as exc:
+        return f"Failed to write CLI log safely: {exc}"
+    return None
+
+
+def _terminate_process_group(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.communicate(timeout=2)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    try:
+        process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        logger.error("Prediction process group %s survived SIGKILL", process.pid)
+
+
 def _run_prediction_cli(
     script_name: str,
     command_args: List[str],
@@ -95,31 +127,52 @@ def _run_prediction_cli(
     argv.extend(["--output", str(output_dir)])
     log_path = output_dir / "mcp_cli.log"
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             argv,
             cwd=str(MCP_ROOT),
             env=os.environ.copy(),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            start_new_session=True,
         )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            self_stdout = exc.stdout or ""
+            self_stderr = exc.stderr or ""
+            if isinstance(self_stdout, bytes):
+                self_stdout = self_stdout.decode("utf-8", errors="replace")
+            if isinstance(self_stderr, bytes):
+                self_stderr = self_stderr.decode("utf-8", errors="replace")
+            _terminate_process_group(process)
+            log_error = _write_cli_log(
+                log_path, self_stdout + "\n" + self_stderr
+            )
+            if log_error:
+                return {
+                    "status": "error",
+                    "error": log_error,
+                }
+            return {
+                "status": "error",
+                "error": f"Prediction timed out after {timeout} seconds",
+                "log": str(log_path),
+            }
     except subprocess.TimeoutExpired as exc:
-        log_path.write_text(
-            (exc.stdout or "") + "\n" + (exc.stderr or ""), encoding="utf-8"
-        )
-        return {
-            "status": "error",
-            "error": f"Prediction timed out after {timeout} seconds",
-            "log": str(log_path),
-        }
-    log_path.write_text(
-        (completed.stdout or "") + "\n" + (completed.stderr or ""), encoding="utf-8"
+        return {"status": "error", "error": str(exc)}
+    except OSError as exc:
+        return {"status": "error", "error": f"Failed to start prediction: {exc}"}
+    log_error = _write_cli_log(
+        log_path, (stdout or "") + "\n" + (stderr or "")
     )
-    if completed.returncode != 0:
-        detail = ((completed.stderr or "") + (completed.stdout or ""))[-4000:]
+    if log_error:
+        return {"status": "error", "error": log_error}
+    if process.returncode != 0:
+        detail = ((stderr or "") + (stdout or ""))[-4000:]
         return {
             "status": "error",
-            "error": f"Prediction exited with code {completed.returncode}: {detail}",
+            "error": f"Prediction exited with code {process.returncode}: {detail}",
             "log": str(log_path),
         }
     return {

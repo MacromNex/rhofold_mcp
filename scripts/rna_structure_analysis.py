@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from lib.config import load_config_file, resolve_config
+from lib.paths import NoFollowFileHandler
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -47,13 +48,15 @@ def setup_logging(output_dir: Path, log_level: str = "INFO") -> logging.Logger:
 
     logger = logging.getLogger('RhoFold_Analysis')
     logger.setLevel(getattr(logging, log_level.upper()))
+    for handler in logger.handlers:
+        handler.close()
     logger.handlers.clear()
     logger.propagate = False
 
     formatter = logging.Formatter('%(asctime)s - %(levelname)s: %(message)s')
 
     # File handler
-    file_handler = logging.FileHandler(output_dir / 'analysis_log.txt', mode='w')
+    file_handler = NoFollowFileHandler(output_dir / 'analysis_log.txt', mode='w')
     file_handler.setLevel(getattr(logging, log_level.upper()))
     file_handler.setFormatter(formatter)
 
