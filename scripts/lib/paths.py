@@ -24,7 +24,7 @@ class NoFollowFileHandler(logging.FileHandler):
             descriptor,
             self.mode,
             encoding=self.encoding,
-            errors=self.errors,
+            errors=getattr(self, "errors", None),
         )
 
 
