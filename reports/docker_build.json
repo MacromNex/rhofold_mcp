@@ -1,0 +1,23 @@
+{
+  "mcp_name": "rhofold_mcp",
+  "image": "rhofold_mcp:latest",
+  "image_size": "13GB",
+  "gpu": true,
+  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_volumes": [],
+  "weights_baked": ["/app/pretrained/rhofold_pretrained_params.pt (HF cuhkaih/rhofold, 508 MB, sha256 3adb621978dfcd7ea0dc0edeb520d249f423d61530df85ff58a1fad2f33e5608)"],
+  "smoke_test": {"initialize": "pass", "tools_list": 14,
+                 "sync_call": {"tool": "predict_rna_structure_with_msa", "result": "pass",
+                               "evidence": "3meiA (23 nt) on cuda:0: 'Average confidence (pLDDT): 0.73'; wrote ss.ct, results.npz, unrelaxed_model.pdb (489 ATOM records) and relaxed_100_model.pdb (OpenMM Amber relax)"},
+                 "async_job": {"tool": "submit_msa_prediction", "result": "fail",
+                               "note": "tool bug: job manager passes --relax_steps but the scripts define --relax-steps (exit 2). Running the same script via `mamba run -p ./env_py37` in the image with --relax-steps works (pLDDT 0.73)."}},
+  "known_issues": [
+    "src/jobs/manager.py:115 builds args as f'--{key}', so submit_batch_rna_prediction / submit_large_sequence_prediction / submit_msa_prediction pass --relax_steps, but scripts/rna_*_prediction.py define --relax-steps: every prediction job fails with 'unrecognized arguments: --relax_steps' (exit 2), also outside Docker.",
+    "submit_comprehensive_analysis passes export_csv=True as '--export_csv True', but --export_csv is a store_true flag in scripts/rna_structure_analysis.py:552, so the extra 'True' is rejected too.",
+    "scripts/rna_single_sequence_prediction.py:111 returns 'np': numpy after `import numpy as np`, so predict_rna_structure always fails with \"name 'numpy' is not defined\". predict_rna_structure_with_msa works.",
+    "The prediction scripts add a logging StreamHandler on sys.stdout (rna_single_sequence_prediction.py:37 and the MSA/batch equivalents); since the sync tools run in-process, about 35 log lines per call land on MCP stdout. Clients skip them, but it is noisy.",
+    "Tools default to device='cpu'; pass device='cuda:0' for GPU. Amber relaxation uses OpenMM on CPU (no OpenCL in the image), which is slow for long RNAs; use small relax_steps.",
+    "Locally pretrained/rhofold_pretrained_params.pt is a dangling symlink into an HF cache, and the server env (env/) has no torch, so the sync tools could not run outside Docker. The image uses one py3.10 env (torch 2.0.1+cu118, OpenMM 7.7 with the simtk namespace), and /app/env_py37 is a symlink to it for the job manager's `mamba run -p ./env_py37`."
+  ],
+  "status": "success"
+}
